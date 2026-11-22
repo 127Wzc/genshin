@@ -40,7 +40,10 @@ export default class MysApi {
       'res',
       'qrCodeLogin',
       'qrCodeQuery',
+      'AuthKey',
+      'AuthKeyByCookieToken',
       'exchange',
+      'getBySToken',
       'material'
     ]
 
@@ -62,7 +65,7 @@ export default class MysApi {
 
   /** 从ck中解析ltuid */
   static getLtuid(ck = '') {
-    let ret = String(ck || '').match(/ltuid=(\d+)|stuid=(\d+)/)
+    let ret = String(ck || '').match(/ltuid=(\d+)|ltuid_v2=(\d+)|stuid=(\d+)/)
     return ret ? (ret[1] || ret[2]) : ''
   }
 
@@ -74,33 +77,12 @@ export default class MysApi {
     return /(登录|login|ck失效|cookie.*失效)/i.test(res.message || '')
   }
 
-  /** 根据stoken推断bbs的game_biz */
-  static getBbsGameBiz(sk = {}) {
-    let game_biz = ''
-    if (sk.type == 'hoyolab') {
-      if (/os_/.test(sk.region)) {
-        game_biz = 'hk4e_global'
-      } else if (/official/.test(sk.region)) {
-        game_biz = 'hkrpg_global'
-      } else if (/_us|_eu|_jp|_sg/.test(sk.region)) {
-        game_biz = 'nap_global'
-      }
-    } else {
-      if (/cn_/.test(sk.region)) {
-        game_biz = 'hk4e_cn'
-      } else if (/_cn/.test(sk.region)) {
-        game_biz = String(sk.uid || '').length < 10 ? 'nap_cn' : 'hkrpg_cn'
-      }
-    }
-    return game_biz
-  }
-
   /**
    * 自动刷新ck
    * @param ck 失效的ck
    * @returns {Promise<{ok: boolean, ck?: string, ltuid?: string, qq?: string, reason?: string}>}
    */
-  static async refreshCk(ck) {
+  static async refreshCk(ck, uid, game) {
     let ltuid = MysApi.getLtuid(ck)
     if (!ltuid) return { ok: false, reason: '无法解析ltuid' }
 
@@ -109,7 +91,7 @@ export default class MysApi {
 
     if (MysApi.ckRefreshTasks.has(ltuid)) return await MysApi.ckRefreshTasks.get(ltuid)
 
-    let task = MysApi.doRefreshCk(ltuid)
+    let task = MysApi.doRefreshCk(ltuid, uid, game)
     MysApi.ckRefreshTasks.set(ltuid, task)
     let ret
     try {
@@ -122,7 +104,7 @@ export default class MysApi {
   }
 
   /** 用stoken刷新ck并写回MysUsers */
-  static async doRefreshCk(ltuid) {
+  static async doRefreshCk(ltuid, uid, game) {
     try {
       const [{ default: Cfg }, { default: MysUser }] = await Promise.all([
         import('../Cfg.js'),
@@ -137,16 +119,28 @@ export default class MysApi {
         sks = await Cfg.getsks(true, '', false)
         MysApi.skScanCache = { at: Date.now(), sks }
       }
-      let sk = Object.values(sks || {}).find(v => v && String(v.stuid) === String(ltuid) && v.stoken && v.ltoken)
+      let sk = Object.values(sks || {}).find(v => v && String(v.stuid) === String(ltuid))
       if (!sk) return { ok: false, reason: '无stoken' }
 
-      let mysApi = new MysApi(sk.stuid, sk.sk, { game: 'bbs', log: false }, sk.region, MysApi.getBbsGameBiz(sk))
-      let res = await mysApi.getData('bbsGetCookie')
-      if (!res?.data?.cookie_token) {
-        return { ok: false, reason: `bbsGetCookie失败${res?.message ? `：${res.message}` : ''}` }
+      let mysApi = new MysApi(uid, sk.sk, { game: game, log: false })
+      let ck
+      if (sk.type == 'hoyolab') {
+        let res = await mysApi.getData('getBySToken')
+        if (!res?.data) {
+          return { ok: false, reason: `刷新ck失败: ${res?.message || "接口返回为空"}` }
+        } else {
+          ck = `ltuid=${sk.stuid};ltoken_v2=${res?.data?.tokens[0].token};ltuid_v2=${sk.stuid};account_id_v2=${sk.stuid};cookie_token_v2=${res?.data?.tokens[1].token};ltmid_v2=${sk.mid};account_mid_v2=${sk.mid};`
+        }
+      } else {
+        let ltokenData = await mysApi.getData('exchange', { token: sk.stoken, type: 2, mid: sk.mid })
+        let cookietokenData = await mysApi.getData('exchange', { token: sk.stoken, type: 4, mid: sk.mid })
+        if (!ltokenData?.data || !cookietokenData?.data) {
+          return { ok: false, reason: '刷新ck失败: 接口返回为空' }
+        } else {
+          ck = `ltuid=${sk.stuid};ltoken_v2=${ltokenData.data?.token?.token};ltuid_v2=${sk.stuid};account_id_v2=${sk.stuid};cookie_token_v2=${cookietokenData.data?.token?.token};ltmid_v2=${sk.mid};account_mid_v2=${sk.mid};`
+        }
       }
 
-      let ck = `ltoken=${sk.ltoken};ltuid=${sk.stuid};cookie_token=${res.data.cookie_token};account_id=${sk.stuid}`
       let mys = await MysUser.create(sk.stuid)
       if (!mys || !mys.ck) return { ok: false, reason: 'ck记录不存在' }
 
@@ -213,7 +207,7 @@ export default class MysApi {
         headers['x-rpc-device_model'] = modelName
         headers['x-rpc-csm_source'] = 'myself'
         // 国际服不需要绑定设备，故写入的'User-Agent'为国服
-        headers['User-Agent'] = `Mozilla/5.0 (Linux; Android ${osVersion}; ${modelName} Build/${deviceDisplay}; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/111.0.5563.116 Mobile Safari/537.36 miHoYoBBS/2.73.1`
+        headers['User-Agent'] = `Mozilla/5.0 (Linux; Android ${osVersion}; ${modelName} Build/${deviceDisplay}; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/111.0.5563.116 Mobile Safari/537.36 miHoYoBBS/2.118.1`
       } catch (error) {
         logger.error(`[genshin]设备信息解析失败：${error.message}`)
       }
@@ -229,7 +223,7 @@ export default class MysApi {
 
     if (type == 'deviceLogin' || type == 'saveDevice') {
       try {
-        headers['x-rpc-sys_version'] = '12'
+        headers['x-rpc-sys_version'] = '13'
         headers['x-rpc-client_type'] = '2'
         headers['x-rpc-channel'] = 'miyousheluodi'
         headers['x-rpc-csm_source'] = 'home'
@@ -304,7 +298,7 @@ export default class MysApi {
       if (this.game == 'bbs') {
         ltuid = this.uid
       } else {
-        ltuid = this.cookie.match(/ltuid=(\d+)|stuid=(\d+)/)
+        ltuid = this.cookie.match(/ltuid=(\d+)|ltuid_v2=(\d+)|stuid=(\d+)/)
         ltuid = ltuid[1]
       }
       if (ltuid) {
@@ -394,8 +388,6 @@ export default class MysApi {
     if (body) {
       param.method = 'post'
       param.body = body
-    } else if (type == 'bbsGetCookie' && !/cn_|_cn/.test(this.server)) {
-      param.method = 'post'
     } else {
       param.method = 'get'
     }
@@ -437,8 +429,8 @@ export default class MysApi {
     if (cached) this.cache(res, cacheKey)
 
     /** ck失效：自动刷新后重试一次，成功则继续查询 */
-    if (!refreshed && type !== 'bbsGetCookie' && this.game !== 'bbs' && MysApi.isLoginError(res)) {
-      let refresh = await MysApi.refreshCk(reqCk)
+    if (!refreshed && !/exchange|getBySToken/.test(type) && MysApi.isLoginError(res)) {
+      let refresh = await MysApi.refreshCk(reqCk, this.uid, this.game)
       if (refresh.ok && refresh.ck !== reqCk) {
         this.cookie = refresh.ck
         return await this.getData(type, originData, cached, true)
@@ -450,23 +442,23 @@ export default class MysApi {
 
   getHeaders(types, query = '', body = '', sign = false) {
     const header = {
-      'x-rpc-app_version': '2.73.1',
+      'x-rpc-app_version': '2.118.1',
       'x-rpc-client_type': '5',
       'x-rpc-device_id': this._device,
-      'User-Agent': 'Mozilla/5.0 (Linux; Android 13; XQ-BC52 Build/61.2.A.0.472A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/111.0.5563.116 Mobile Safari/537.36 miHoYoBBS/2.73.1',
+      'User-Agent': 'Mozilla/5.0 (Linux; Android 13; XQ-BC52 Build/61.2.A.0.472A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/111.0.5563.116 Mobile Safari/537.36 miHoYoBBS/2.118.1',
       Referer: 'https://act.mihoyo.com/'
     }
 
     const header_os = {
-      'x-rpc-app_version': '2.57.1',
+      'x-rpc-app_version': '4.23.0',
       'x-rpc-client_type': '2',
       'x-rpc-device_id': this._device,
-      'User-Agent': 'Mozilla/5.0 (Linux; Android 13; XQ-BC52 Build/61.2.A.0.472A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/111.0.5563.116 Mobile Safari/537.36 miHoYoBBSOversea/2.57.1',
+      'User-Agent': 'Mozilla/5.0 (Linux; Android 13; XQ-BC52 Build/61.2.A.0.472A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/111.0.5563.116 Mobile Safari/537.36 miHoYoBBSOversea/4.23.0',
       Referer: 'https://act.hoyolab.com/'
     }
 
     const header_bbs = {
-      'x-rpc-app_version': '2.73.1',
+      'x-rpc-app_version': '2.118.1',
       'x-rpc-channel': 'miyousheluodi',
       'x-rpc-client_type': '2',
       Referer: 'https://app.mihoyo.com/',
@@ -474,7 +466,7 @@ export default class MysApi {
       'x-rpc-device_id': this._device,
       'x-rpc-device_model': 'XQ-BC52',
       'x-rpc-device_name': 'Sony XQ-BC52',
-      'x-rpc-sys_version': '12'
+      'x-rpc-sys_version': '13'
     }
 
     let client
@@ -488,7 +480,7 @@ export default class MysApi {
     let x_rpc = {
       'x-rpc-device_model': 'XQ-BC52',
       'x-rpc-device_name': 'Sony XQ-BC52',
-      'x-rpc-sys_version': '12',
+      'x-rpc-sys_version': '13',
       'x-rpc-signgame': signgame,
       'x-rpc-platform': 'android'
     }
@@ -515,7 +507,7 @@ export default class MysApi {
       case 'bbs':
         return {
           ...header_bbs,
-          DS: (sign ? this.bbsDs(query, body) : this.SignDs("WGtruoQrwczmsjLOPXzJLnaAYycsLavx"))
+          DS: (sign ? this.bbsDs(query, body) : this.SignDs('7a047e46eadd8693f09513e55bdf6bd8'))
         }
       case 'qrcode':
         return {
@@ -525,7 +517,7 @@ export default class MysApi {
           'x-rpc-app_id': 'bll8iq97cem8',
           'x-rpc-device_id': this._device,
           'x-rpc-device_name': 'Chrome',
-          "x-rpc-device_fp": '38d805974f6af',
+          'x-rpc-device_fp': '38d805974f6af',
           'x-rpc-client_type': '4',
           'x-rpc-game_biz': 'bbs_cn',
           'x-rpc-sdk_version': '2.54.0',
@@ -543,6 +535,16 @@ export default class MysApi {
         return {
           ...header_bbs,
           DS: this.getDs2()
+        }
+      case 'exchange':
+        return {
+          ...header,
+          'x-rpc-app_id': 'bll8iq97cem8'
+        }
+      case 'getBySToken':
+        return {
+          ...header_os,
+          'x-rpc-app_id': 'c9oqaq3s3gu8'
         }
       case 'noheader':
         return {}
@@ -569,11 +571,11 @@ export default class MysApi {
   getDs2() {
     let t = Math.round(new Date().getTime() / 1000)
     let r = this.randomString(6)
-    let DS = md5(`salt=WGtruoQrwczmsjLOPXzJLnaAYycsLavx&t=${t}&r=${r}`)
+    let DS = md5(`salt=7a047e46eadd8693f09513e55bdf6bd8&t=${t}&r=${r}`)
     return `${t},${r},${DS}`
   }
 
-  bbsDs(q = "", b, salt = "t0qEgfub6cvueAPgR5m9aQWWVciEer7v") {
+  bbsDs(q = '', b, salt = 't0qEgfub6cvueAPgR5m9aQWWVciEer7v') {
     let t = Math.floor(Date.now() / 1000)
     let r = _.random(100001, 200000)
     let DS = md5(`salt=${salt}&t=${t}&r=${r}&b=${b}&q=${q}`)
@@ -581,9 +583,9 @@ export default class MysApi {
   }
 
   SignDs(salt = 'jEpJb9rRARU2rXDA9qYbZ3selxkuct9a') {
-    const t = Math.floor(Date.now() / 1000)
+    let t = Math.floor(Date.now() / 1000)
     let r = this.randomString(6)
-    const DS = md5(`salt=${salt}&t=${t}&r=${r}`)
+    let DS = md5(`salt=${salt}&t=${t}&r=${r}`)
     return `${t},${r},${DS}`
   }
 

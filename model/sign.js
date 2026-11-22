@@ -90,15 +90,16 @@ export default class MysSign extends base {
                             }
                         }
                     }
+                    let message = String(res.msg || res.message || '').replace(/\s+/g, ' ').trim()
 
                     gameData.results.push({
-                        index: i + 1,
                         uid,
                         status,
                         statusText,
                         icon,
                         reward,
-                        totalDays
+                        totalDays,
+                        message
                     })
 
                     if (res.retcode === 0) {
@@ -171,7 +172,7 @@ export default class MysSign extends base {
         /** 若出现未登录情况尝试刷新ck */
         if (signInfo.retcode == -100 || signInfo.message?.includes('登录')) {
             /** 按 skid 刷新ck，刷新结果只在本账号内复用，不再使用事件对象上的ck */
-            let refresh = await this.getRefreshedCk(ck)
+            let refresh = await this.getRefreshedCk(ck, game)
             if (refresh.ok && refresh.ckStr !== usedCk) {
                 this.mysApi = new MysApi(uid, refresh.ckStr, { device: ck.device_id }, ck.region, ck.game_biz, game)
                 signInfo = await this.mysApi.getData('sign_info') || { retcode: -1, message: '请求异常' }
@@ -530,6 +531,30 @@ export default class MysSign extends base {
                 return line
             })
 
+            let refreshNum = _.fromPairs(this.set.game.map((game) => [game, 0]))
+            let refreshqq = []
+            for (let ret of this.refreshed.values()) {
+                if (!ret.ok) continue
+                if (ret.game) refreshNum[ret.game] = (refreshNum[ret.game] || 0) + 1
+                if (ret.qq && !refreshqq.includes(ret.qq)) refreshqq.push(ret.qq)
+            }
+            if (refreshqq.length > 0) {
+                msg += `\n刷新ck：\n`
+                for (let game of this.set.game)
+                    if (refreshNum[game] > 0)
+                        msg += `${game == 'gs' ? '原神' : game == 'sr' ? '星铁' : game == 'zzz' ? '绝区零' : game == 'bh3' ? '崩三' : game == 'bh2' ? '崩二' : '未定'}：${refreshNum[game]}|`
+                msg += '\n'
+                let refreshQqNum = this.set.invalid || 2
+                msg += refreshqq.map((e, i) => {
+                    let line = `${i + 1}. ${e}`
+                    if ((i + 1) % refreshQqNum === 0)
+                        line += '\n'
+                    else
+                        line += '，'
+                    return line
+                })
+            }
+
             await this.send(manual, msg)
         } finally {
             signing = false
@@ -578,11 +603,16 @@ export default class MysSign extends base {
      * @param ck 来自 Cfg.getcks 的账号ck对象
      * @returns {Promise<{ok: boolean, ckStr: string, reason?: string}>}
      */
-    async getRefreshedCk(ck) {
+    async getRefreshedCk(ck, game = '') {
         let ret = this.refreshed.get(ck.skid)
         if (!ret) {
             ret = await this.upCookie(ck.qq, ck.skid)
+            ret.qq = ck.qq
+            ret.game = game
             this.refreshed.set(ck.skid, ret)
+        } else {
+            if (!ret.qq) ret.qq = ck.qq
+            if (!ret.game && game) ret.game = game
         }
         if (ret.ok) ck.ck = ret.ck
         return { ok: ret.ok, ckStr: ret.ck || '', reason: ret.reason }
@@ -599,35 +629,48 @@ export default class MysSign extends base {
         for (let i of ltuids) {
             if (skid != `${sks[i].stuid}_${qq}`) continue
 
-            let game_biz = ''
+            let game = ''
             if (sks[i].type == 'hoyolab') {
                 if (/os_/.test(sks[i].region)) {
-                    game_biz = 'hk4e_global'
+                    game = 'gs'
                 } else if (/official/.test(sks[i].region)) {
-                    game_biz = 'hkrpg_global'
+                    game = 'sr'
                 } else if (/_us|_eu|_jp|_sg/.test(sks[i].region)) {
-                    game_biz = 'nap_global'
+                    game = 'zzz'
                 }
             } else {
                 if (/cn_/.test(sks[i].region)) {
-                    game_biz = 'hk4e_cn'
+                    game = 'gs'
                 } else if (/_cn/.test(sks[i].region)) {
-                    if (String(sks[i].uid || '').length < 10) {
-                        game_biz = 'nap_cn'
+                    if (sks[i].uid.length < 10) {
+                        game = 'zzz'
                     } else {
-                        game_biz = 'hkrpg_cn'
+                        game = 'sr'
                     }
                 }
             }
-            let mysApi = new MysApi(sks[i].stuid, sks[i].sk, { game: 'bbs' }, sks[i].region, game_biz)
+            let mysApi = new MysApi(sks[i].uid, sks[i].sk, { game: game })
 
-            let res = await mysApi.getData('bbsGetCookie')
-            if (!res?.data?.cookie_token) {
-                logger.error(`[刷新ck]stuid:${sks[i].stuid},请求异常：${res?.message || '无返回'}`)
-                return { ok: false, reason: 'bbsGetCookie异常' }
+            let ck
+            if (sks[i].type == 'hoyolab') {
+                let res = await mysApi.getData('getBySToken')
+                if (!res?.data) {
+                    logger.error(`[刷新ck]stuid:${sks[i].stuid},请求异常：${res?.message || '无返回'}`)
+                    return { ok: false, reason: '刷新ck异常' }
+                } else {
+                    ck = `ltuid=${sks[i].stuid};ltoken_v2=${res?.data?.tokens[0].token};ltuid_v2=${sks[i].stuid};account_id_v2=${sks[i].stuid};cookie_token_v2=${res?.data?.tokens[1].token};ltmid_v2=${sks[i].mid};account_mid_v2=${sks[i].mid};`
+                }
+            } else {
+                let ltokenData = await mysApi.getData('exchange', { token: sks[i].stoken, type: 2, mid: sks[i].mid })
+                let cookietokenData = await mysApi.getData('exchange', { token: sks[i].stoken, type: 4, mid: sks[i].mid })
+                if (!ltokenData?.data || !cookietokenData?.data) {
+                    logger.error(`[刷新ck]stuid:${sks[i].stuid},请求异常：无返回`)
+                    return { ok: false, reason: '刷新ck异常' }
+                } else {
+                    ck = `ltuid=${sks[i].stuid};ltoken_v2=${ltokenData.data?.token?.token};ltuid_v2=${sks[i].stuid};account_id_v2=${sks[i].stuid};cookie_token_v2=${cookietokenData.data?.token?.token};ltmid_v2=${sks[i].mid};account_mid_v2=${sks[i].mid};`
+                }
             }
 
-            let ck = `ltoken=${sks[i].ltoken};ltuid=${sks[i].stuid};cookie_token=${res.data.cookie_token};account_id=${sks[i].stuid}`
             /** 用独立的e对象绑定，不把ck写回共享的事件对象，避免污染其它用户 */
             let bindE = { user_id: qq, ck, AutoupCookie: true, logFnc: this.e?.logFnc }
             let ok = await new User(bindE).bing()
