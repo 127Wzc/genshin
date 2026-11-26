@@ -3,6 +3,7 @@ import getDeviceFp from './getDeviceFp.js'
 import MysApi from './mys/mysApi.js'
 import fetch from 'node-fetch'
 import Cfg from './Cfg.js'
+import { trackGeetest } from './GeetestStats.js'
 
 export default class Handler {
   get apiCfg() {
@@ -14,7 +15,8 @@ export default class Handler {
       res = await mysApi.getData(type, data)
       if (res?.retcode == 0 || (type == 'detail' && res?.retcode == -1002)) return res
 
-      if (![1034, 10035].includes(Number(res?.retcode)) || mysApi._gtVerify) return res
+      if (![1034, 10035].includes(Number(res?.retcode))) return res
+      // 并发请求的验证码错误可能较晚返回，仍需复用已完成的验证凭证重试一次。
       res = await this.geetest(e, mysApi, Number(res.retcode))
       if (!res?.data?.challenge) {
         return { data: null, message: '验证码失败', retcode: res?.retcode }
@@ -49,7 +51,12 @@ export default class Handler {
     if (data._gtVerify) return { retcode: 0, data: data._gtVerify }
     // 同一请求实例的并发接口共用验证任务，不跨账号、跨游戏复用凭证。
     if (data._gtVerifying) return data._gtVerifying
-    const task = this.runGeetest(e, data, Number(retcode))
+    const game = e?.game || data.game
+    const task = trackGeetest(data, async (passed) => {
+      const res = await this.runGeetest(e, data, Number(retcode), game)
+      if (res?.data?.challenge) passed()
+      return res
+    }, game)
     data._gtVerifying = task
     try {
       return await task
@@ -58,12 +65,11 @@ export default class Handler {
     }
   }
 
-  async runGeetest (e, data, retcode) {
+  async runGeetest (e, data, retcode, game) {
     let res
     const apiCfg = this.apiCfg
     const mode = Number(apiCfg.GtestType)
-    let { uid, cookie, game } = data
-    if (e?.game) game = e?.game
+    let { uid, cookie } = data
     let vali = new MysApi(uid, cookie, { ...data.option, game }, '', '', 'all')
 
     try {

@@ -7,6 +7,8 @@ import moment from 'moment'
 import Cfg from './Cfg.js'
 import _ from 'lodash'
 import User from './user.js'
+import { trackGeetest } from './GeetestStats.js'
+import { sendSignTaskNotice } from './SignTaskNotice.js'
 
 let signing = false
 /** 请求中止当前签到任务 */
@@ -317,65 +319,7 @@ export default class MysSign extends base {
         }
 
         if (sign.data?.gt) {
-            this.signMsg = '验证码失败'
-            sign.message = '验证码失败'
-
-            let vall = new MysApi(this.mysApi.uid, this.mysApi.cookie, {}, '', '', 'all')
-            let res; let retry = 0; let test_nine = sign
-            if (api.type == 0) {
-                res = await vall.getData('test_nine', sign?.data)
-                if (res?.data?.validate) res = {
-                    data: {
-                        challenge: test_nine?.data?.challenge,
-                        validate: res?.data?.validate
-                    }
-                }
-            } else if (api.type == 1) {
-                res = await vall.getData('signrecognize', sign.data)
-                if (res?.resultid) {
-                    let results = res
-                    await common.sleep(5000)
-                    res = await vall.getData('results', results)
-                    while ((res?.status == 2) && retry < 10) {
-                        await common.sleep(5000)
-                        res = await vall.getData('results', results)
-                        retry++
-                    }
-                }
-            } else if (api.type == 2) {
-                res = await vall.getData('in', sign.data)
-                if (res?.request) {
-                    let request = res
-                    await common.sleep(5000)
-                    res = await vall.getData('res', request)
-                    while ((res?.request == 'CAPCHA_NOT_READY') && retry < 10) {
-                        await common.sleep(5000)
-                        res = await vall.getData('res', request)
-                        retry++
-                    }
-                }
-            }
-
-            try {
-                if (res?.data?.validate || res?.request?.geetest_validate) {
-                    sign = await this.mysApi.getData('sign', res?.data || res?.request, false)
-
-                    if (sign.data?.gt) {
-                        logger.mark(`[${name}签到失败]${this.log}：${sign.message} 第${this.ckNum}个`)
-                        return false
-                    } else {
-                        this.signMsg = '验证码成功'
-                        logger.mark(`[${name}签到成功]${this.log}:验证码成功 第${this.ckNum}个`)
-                        return true
-                    }
-                } else {
-                    logger.mark(`[${name}签到失败]${this.log}：${res.msg} 第${this.ckNum}个`)
-                    return false
-                }
-            } catch (error) {
-                logger.error('签到异常：' + error)
-                return false
-            }
+            return trackGeetest(this.mysApi, passed => this.signGeetest(name, sign, api, passed))
         }
 
         if (sign.retcode === 0 && (sign?.data?.success === 0 || sign?.message === 'OK')) {
@@ -387,6 +331,69 @@ export default class MysSign extends base {
         return false
     }
 
+    async signGeetest(name, sign, api, passed) {
+        this.signMsg = '验证码失败'
+        sign.message = '验证码失败'
+
+        let vall = new MysApi(this.mysApi.uid, this.mysApi.cookie, {}, '', '', 'all')
+        let res; let retry = 0; let test_nine = sign
+        if (api.type == 0) {
+            res = await vall.getData('test_nine', sign?.data)
+            if (res?.data?.validate) res = {
+                data: {
+                    challenge: test_nine?.data?.challenge,
+                    validate: res?.data?.validate
+                }
+            }
+        } else if (api.type == 1) {
+            res = await vall.getData('recognize', sign.data)
+            if (res?.resultid) {
+                let results = res
+                await common.sleep(5000)
+                res = await vall.getData('results', results)
+                while ((res?.status == 2) && retry < 10) {
+                    await common.sleep(5000)
+                    res = await vall.getData('results', results)
+                    retry++
+                }
+            }
+        } else if (api.type == 2) {
+            res = await vall.getData('in', sign.data)
+            if (res?.request) {
+                let request = res
+                await common.sleep(5000)
+                res = await vall.getData('res', request)
+                while ((res?.request == 'CAPCHA_NOT_READY') && retry < 10) {
+                    await common.sleep(5000)
+                    res = await vall.getData('res', request)
+                    retry++
+                }
+            }
+        }
+
+        try {
+            if (res?.data?.validate || res?.request?.geetest_validate) {
+                sign = await this.mysApi.getData('sign', res?.data || res?.request, false)
+
+                if (sign.data?.gt) {
+                    logger.mark(`[${name}签到失败]${this.log}：${sign.message} 第${this.ckNum}个`)
+                    return false
+                } else {
+                    if ([0, -5003].includes(sign?.retcode)) passed()
+                    this.signMsg = '验证码成功'
+                    logger.mark(`[${name}签到成功]${this.log}:验证码成功 第${this.ckNum}个`)
+                    return true
+                }
+            } else {
+                logger.mark(`[${name}签到失败]${this.log}：${res.msg} 第${this.ckNum}个`)
+                return false
+            }
+        } catch (error) {
+            logger.error('签到异常：' + error)
+            return false
+        }
+    }
+
     async signTask(manual) {
         if (!this.set.AutoSign && !manual) return
 
@@ -394,9 +401,9 @@ export default class MysSign extends base {
             /** 不再直接清锁，改为请求中止，避免两个签到任务并发跑同一批ck */
             if (manual && this?.e?.msg?.includes('重新')) {
                 abortSign = true
-                await this.e.reply('已请求中止当前签到任务，停止后请重新发送【#重新全部签到】')
+                await this.send(true, '已请求中止当前签到任务，停止后请重新发送【#重新全部签到】')
             } else if (manual) {
-                await this.e.reply('签到任务进行中，完成前请勿重复执行')
+                await this.send(true, '签到任务进行中，完成前请勿重复执行')
             }
             return
         }
@@ -415,9 +422,9 @@ export default class MysSign extends base {
             if (noSignNum <= 0 || length <= 0) {
                 if (manual)
                     if (this.white['QQ'].length > 0 || (this.white['QQ'].length == 0 && this.white.Group.length > 0))
-                        await this.e.reply('白名单中暂无ck需要签到')
+                        await this.send(true, '白名单中暂无ck需要签到')
                     else
-                        await this.e.reply('暂无ck需要签到')
+                        await this.send(true, '暂无ck需要签到')
                 return
             }
             Nosign = noSignNum
@@ -505,7 +512,7 @@ export default class MysSign extends base {
 
             if (abortSign) {
                 logger.mark(`签到任务已中止，剩余${Math.max(Nosign, 0)}个未处理`)
-                if (manual) await this.e.reply('签到任务已中止')
+                if (manual) await this.send(true, '签到任务已中止')
                 return
             }
 
@@ -564,24 +571,15 @@ export default class MysSign extends base {
     }
 
     async send(manual, msg) {
-        if (manual) {
-            this.e.reply(msg)
-        } else {
-            await common.relpyPrivate(cfg.masterQQ[0], msg)
-            if (this.white.signPush?.length > 0)
-                for (let group of this.white.signPush)
-                    try {
-                        let split = group.split(':')
-                        let group_id = Number(split[1]) || split[1]
-                        await common.sleep(1000)
-                        if (Array.isArray(Bot.uin))
-                            await Bot[split[0]].pickGroup(group_id).sendMsg(msg)
-                        else
-                            await Bot.pickGroup(group_id).sendMsg(msg)
-                    } catch (error) {
-                        logger.error(error)
-                    }
-        }
+        return sendSignTaskNotice(msg, {
+            manual,
+            event: this.e,
+            groups: this.white.signPush,
+            masterQQ: manual ? undefined : cfg.masterQQ,
+            master: manual ? undefined : cfg.master,
+            label: '游戏签到推送',
+            waitForGroup: () => common.sleep(1000)
+        })
     }
 
     async getsignNum(uids, length) {
@@ -658,7 +656,7 @@ export default class MysSign extends base {
                     logger.error(`[刷新ck]stuid:${sks[i].stuid},请求异常：${res?.message || '无返回'}`)
                     return { ok: false, reason: '刷新ck异常' }
                 } else {
-                    ck = `ltuid=${sks[i].stuid};ltoken_v2=${res?.data?.tokens[0].token};ltuid_v2=${sks[i].stuid};account_id_v2=${sks[i].stuid};cookie_token_v2=${res?.data?.tokens[1].token};ltmid_v2=${sks[i].mid};account_mid_v2=${sks[i].mid};`
+                    ck = `ltoken_v2=${res?.data?.tokens[0].token};ltuid_v2=${sks[i].stuid};account_id_v2=${sks[i].stuid};cookie_token_v2=${res?.data?.tokens[1].token};ltmid_v2=${sks[i].mid};account_mid_v2=${sks[i].mid};`
                 }
             } else {
                 let ltokenData = await mysApi.getData('exchange', { token: sks[i].stoken, type: 2, mid: sks[i].mid })
@@ -667,7 +665,7 @@ export default class MysSign extends base {
                     logger.error(`[刷新ck]stuid:${sks[i].stuid},请求异常：无返回`)
                     return { ok: false, reason: '刷新ck异常' }
                 } else {
-                    ck = `ltuid=${sks[i].stuid};ltoken_v2=${ltokenData.data?.token?.token};ltuid_v2=${sks[i].stuid};account_id_v2=${sks[i].stuid};cookie_token_v2=${cookietokenData.data?.token?.token};ltmid_v2=${sks[i].mid};account_mid_v2=${sks[i].mid};`
+                    ck = `ltoken_v2=${ltokenData.data?.token?.token};ltuid_v2=${sks[i].stuid};account_id_v2=${sks[i].stuid};cookie_token_v2=${cookietokenData.data?.token?.token};ltmid_v2=${sks[i].mid};account_mid_v2=${sks[i].mid};`
                 }
             }
 
