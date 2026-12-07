@@ -59,8 +59,14 @@ export class exchange extends plugin {
     }
     if (!result) return this.e.reply(`暂未接入${title}国服的可用兑换码来源`)
     let { codes, url, unverified = [] } = result
-    if (!codes.length) return this.e.reply(`${title}国服来源未列出可用兑换码\n来源：${url}`)
+    if (game === 'pet') {
+      if (!codes.length) return this.e.reply(`${title}国服暂无可用兑换码`)
+      return this.replyCodeList(codes, gametype, 'mys', [`${title}国服兑换码（汇总）：`], [
+        '仅适用于国服，实际有效性以游戏内兑换结果为准。点击下方按钮可为当前绑定的国服角色批量兑换，也可在游戏内手动兑换。'
+      ])
+    }
 
+    if (!codes.length) return this.e.reply(`${title}国服来源未列出可用兑换码\n来源：${url}`)
     let tips = [`来源：${url}`]
     if (unverified.length) tips.push(`有效状态待核实：${unverified.join('、')}`)
     tips.push(`可使用命令“${gametype}兑换码使用 兑换码”进行兑换`)
