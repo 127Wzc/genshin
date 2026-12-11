@@ -386,6 +386,7 @@ export default class MysInfo {
   }
 
   async checkCode (res, type, mysApi = {}, data = {}, isTask = false) {
+    if (res?.httpStatus === 429) return res
     let gametype = this.e.game == 'pet' ? '，' : this.e.game == 'zzz' ? '%' : this.e.game == 'sr' ? '*' : '#'
     this.mysButton = segment.button([
       { text: '米游社', link: 'https://miyoushe.com' },
@@ -511,6 +512,7 @@ export default class MysInfo {
           }
         }
 
+        if (res?.httpStatus === 429) return res
         if (res?.retcode !== 0 && res.retcode !== 10103) {
           let handler = this.e.runtime?.handler || {}
 
@@ -544,7 +546,7 @@ export default class MysInfo {
   async geetest(type, mysApi, data, retcode = 1034) {
     let api = Cfg.getConfig('api')
     let res = await mysApi.getData(type, data)
-    if (res?.retcode == 0 || (type == 'detail' && res?.retcode == -1002)) return res
+    if (res?.httpStatus === 429 || res?.retcode == 0 || (type == 'detail' && res?.retcode == -1002)) return res
 
     return trackGeetest(mysApi, passed => this.runGeetest(type, mysApi, data, retcode, api, passed))
   }
@@ -618,6 +620,7 @@ export default class MysInfo {
           ...data
         })
       }
+      if (res?.httpStatus === 429) return res
       if (res?.retcode !== 0)
         return { "data": null, "message": "", "retcode": retcode }
 
